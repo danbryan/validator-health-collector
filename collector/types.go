@@ -241,6 +241,18 @@ type ReceivingRedelegation struct {
 	CompletionTime      time.Time
 }
 
+// MintParamsResponse wraps the mint module parameters used for drift checks.
+type MintParamsResponse struct {
+	Params struct {
+		BlocksPerYear string `json:"blocks_per_year"`
+	} `json:"params"`
+}
+
+// InflationResponse wraps the mint module's current inflation ratio.
+type InflationResponse struct {
+	Inflation string `json:"inflation"`
+}
+
 // AnnualProvisionsResponse wraps the mint module's annual issuance estimate.
 type AnnualProvisionsResponse struct {
 	AnnualProvisions string `json:"annual_provisions"`

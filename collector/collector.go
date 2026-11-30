@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -131,6 +132,13 @@ type Metrics struct {
 	GovProposalLive              *prometheus.GaugeVec
 	SectionSuccess               *prometheus.GaugeVec
 	GovUnreadableProposals       prometheus.Gauge
+	MintBlocksPerYearParam       prometheus.Gauge
+	MintObservedBlocksPerYear    prometheus.Gauge
+	MintObservedBlockTime        prometheus.Gauge
+	MintWindowBlocks             prometheus.Gauge
+	MintInflation                prometheus.Gauge
+	MintLastSuccess              prometheus.Gauge
+	mintMeasured                 atomic.Bool
 	RedelegationAlertThreshold   prometheus.Gauge
 	RedelegationOutflowRatio     *prometheus.GaugeVec
 	RedelegationOutflowATOM      *prometheus.GaugeVec
@@ -356,6 +364,30 @@ func NewMetrics() *Metrics {
 			Name: "validator_health_governance_unreadable_proposals",
 			Help: "Proposals inside the scan window that no endpoint could decode on the last successful scan, usually after a chain upgrade dropped a message type. Ones that may still be open fail the governance section.",
 		}),
+		MintBlocksPerYearParam: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "validator_health_mint_blocks_per_year_param",
+			Help: "The mint module's on-chain blocks_per_year parameter.",
+		}),
+		MintObservedBlocksPerYear: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "validator_health_mint_observed_blocks_per_year",
+			Help: "Blocks a 365-day year would hold at the average block interval measured over the drift window.",
+		}),
+		MintObservedBlockTime: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "validator_health_mint_observed_block_time_seconds",
+			Help: "Average block interval in seconds measured over the drift window.",
+		}),
+		MintWindowBlocks: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "validator_health_mint_drift_window_blocks",
+			Help: "Number of blocks between the two headers used for the drift measurement.",
+		}),
+		MintInflation: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "validator_health_mint_inflation_ratio",
+			Help: "The mint module's current annual inflation ratio (0-1), which assumes blocks_per_year blocks in a year.",
+		}),
+		MintLastSuccess: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "validator_health_mint_drift_last_success_timestamp_seconds",
+			Help: "Unix time of the last complete drift measurement. The mint gauges keep their previous values when a measurement fails.",
+		}),
 		RedelegationAlertThreshold: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "validator_health_redelegation_alert_threshold_ratio",
 			Help: "Configured rolling redelegation outflow alert threshold as a ratio (0-1).",
@@ -540,6 +572,12 @@ func (m *Metrics) Describe(ch chan<- *prometheus.Desc) {
 	m.BondedTokens.Describe(ch)
 	m.GovAttributionComplete.Describe(ch)
 	m.EndpointInfo.Describe(ch)
+	m.MintBlocksPerYearParam.Describe(ch)
+	m.MintObservedBlocksPerYear.Describe(ch)
+	m.MintObservedBlockTime.Describe(ch)
+	m.MintWindowBlocks.Describe(ch)
+	m.MintInflation.Describe(ch)
+	m.MintLastSuccess.Describe(ch)
 	m.GovProposalLive.Describe(ch)
 	m.SectionSuccess.Describe(ch)
 	m.GovUnreadableProposals.Describe(ch)
@@ -624,6 +662,14 @@ func (m *Metrics) Collect(ch chan<- prometheus.Metric) {
 	m.BondedTokens.Collect(ch)
 	m.GovAttributionComplete.Collect(ch)
 	m.EndpointInfo.Collect(ch)
+	if m.mintMeasured.Load() {
+		m.MintBlocksPerYearParam.Collect(ch)
+		m.MintObservedBlocksPerYear.Collect(ch)
+		m.MintObservedBlockTime.Collect(ch)
+		m.MintWindowBlocks.Collect(ch)
+		m.MintInflation.Collect(ch)
+		m.MintLastSuccess.Collect(ch)
+	}
 	m.GovProposalLive.Collect(ch)
 	m.SectionSuccess.Collect(ch)
 	m.GovUnreadableProposals.Collect(ch)
@@ -681,6 +727,8 @@ type Collector struct {
 	highestProposalID uint64
 	proposalMemory    map[uint64]Proposal
 
+	mintDriftWindowBlocks int64
+
 	lastSlashingParams *SlashingParams
 	lastBlockTime      float64
 
@@ -709,6 +757,7 @@ func New(resolver *endpoints.Resolver, entityMap map[string]string) *Collector {
 		entityMap:              entityMap,
 		metrics:                NewMetrics(),
 		proposalHistoryWindow:  DefaultProposalHistoryWindow,
+		mintDriftWindowBlocks:  DefaultMintDriftWindowBlocks,
 		proposalMemory:         make(map[uint64]Proposal),
 		prevValidators:         make(map[string]bool),
 		firstRun:               true,
@@ -816,6 +865,8 @@ func (c *Collector) CollectSnapshot() error {
 		c.metrics.BlockHeight.Set(float64(status.Height))
 		log.Printf("Chain: %s, Height: %d, Time: %v", status.ChainID, status.Height, status.BlockTime)
 	}
+
+	c.collectMintDrift()
 
 	// 2. Staking validators
 	validators, err := c.restClient.QueryBondedValidators()

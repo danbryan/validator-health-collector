@@ -54,6 +54,17 @@ go run . \
   -rpc=https://example-rpc-endpoint
 ```
 
+## Mint drift
+
+The mint module mints per block and assumes `blocks_per_year` blocks in a year. Each hourly snapshot reads the latest block header and the header 100,000 blocks below it, divides the elapsed time by the height difference for the average block interval, and divides 31,536,000 seconds by that interval for the observed blocks per year. It publishes that next to the on-chain parameter:
+
+- `validator_health_mint_observed_blocks_per_year` and `validator_health_mint_observed_block_time_seconds`
+- `validator_health_mint_blocks_per_year_param` from `GET /cosmos/mint/v1beta1/params`
+- `validator_health_mint_inflation_ratio` from `GET /cosmos/mint/v1beta1/inflation`
+- `validator_health_mint_drift_window_blocks` and `validator_health_mint_drift_last_success_timestamp_seconds`
+
+Observed divided by the parameter is how far real issuance sits from the configured inflation. If an endpoint no longer holds the older block, or answers with a different height, nothing is published for that cycle: the gauges keep their last values and `validator_health_collector_section_success{section="mint_drift"}` reads 0. `-mint-drift-window-blocks` changes the window; 0 turns the check off.
+
 ## Governance history
 
 Live proposals are always exported. Closed proposals are exported for 14 days by default, matching the shortest retention in the target monitoring stack. Override the bound with `-proposal-history`, for example `-proposal-history=168h`.
@@ -75,7 +86,7 @@ Pass a different map with `-entity-map=/path/to/entity.yaml`. If the specified f
 The `main` branch publishes an amd64 image to:
 
 ```text
-ghcr.io/danbryan/validator-health-collector:v0.1.4
+ghcr.io/danbryan/validator-health-collector:v0.1.5
 ```
 
 Build it locally with:
