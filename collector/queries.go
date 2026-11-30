@@ -333,9 +333,21 @@ func (c *RESTClient) QuerySlashingParams() (*SlashingParams, error) {
 	}, nil
 }
 
-// MeasureBlockTime samples two block headers to derive the current average
-// block interval, rather than assuming a fixed value.
-func (c *RPCClient) MeasureBlockTime(sampleBlocks int64) (float64, error) {
+// BlockWindow is the measured span between two block headers.
+type BlockWindow struct {
+	LatestHeight int64
+	OldHeight    int64
+	Seconds      float64
+}
+
+// AverageBlockSeconds is the mean block interval across the window.
+func (w BlockWindow) AverageBlockSeconds() float64 {
+	return w.Seconds / float64(w.LatestHeight-w.OldHeight)
+}
+
+// MeasureBlockWindow reads the latest header and the header sampleBlocks below
+// it and returns the heights and the time elapsed between them.
+func (c *RPCClient) MeasureBlockWindow(sampleBlocks int64) (BlockWindow, error) {
 	fetch := func(height int64) (int64, time.Time, error) {
 		path := "/block"
 		if height > 0 {
@@ -358,19 +370,59 @@ func (c *RPCClient) MeasureBlockTime(sampleBlocks int64) (float64, error) {
 
 	hLatest, tLatest, err := fetch(0)
 	if err != nil {
-		return 0, err
+		return BlockWindow{}, err
 	}
 	if sampleBlocks <= 0 || hLatest <= sampleBlocks {
-		return 0, errors.New("invalid block-time sample range")
+		return BlockWindow{}, errors.New("invalid block-time sample range")
 	}
 	hOld, tOld, err := fetch(hLatest - sampleBlocks)
 	if err != nil {
+		return BlockWindow{}, err
+	}
+	if hOld != hLatest-sampleBlocks {
+		return BlockWindow{}, fmt.Errorf("asked for height %d, endpoint returned %d", hLatest-sampleBlocks, hOld)
+	}
+	seconds := tLatest.Sub(tOld).Seconds()
+	if seconds <= 0 {
+		return BlockWindow{}, errors.New("block window has no elapsed time")
+	}
+	return BlockWindow{LatestHeight: hLatest, OldHeight: hOld, Seconds: seconds}, nil
+}
+
+// MeasureBlockTime samples two block headers to derive the current average
+// block interval, rather than assuming a fixed value.
+func (c *RPCClient) MeasureBlockTime(sampleBlocks int64) (float64, error) {
+	window, err := c.MeasureBlockWindow(sampleBlocks)
+	if err != nil {
 		return 0, err
 	}
-	if hLatest <= hOld {
-		return 0, errors.New("invalid block range")
+	return window.AverageBlockSeconds(), nil
+}
+
+// QueryMintParams fetches the mint module's blocks_per_year parameter.
+func (c *RESTClient) QueryMintParams() (float64, error) {
+	var resp MintParamsResponse
+	if err := c.get("/cosmos/mint/v1beta1/params", &resp); err != nil {
+		return 0, fmt.Errorf("querying mint params: %w", err)
 	}
-	return tLatest.Sub(tOld).Seconds() / float64(hLatest-hOld), nil
+	value, err := parseNonNegativeDecimal(resp.Params.BlocksPerYear)
+	if err != nil || value == 0 {
+		return 0, fmt.Errorf("invalid blocks_per_year %q", resp.Params.BlocksPerYear)
+	}
+	return value, nil
+}
+
+// QueryInflation fetches the mint module's current annual inflation ratio.
+func (c *RESTClient) QueryInflation() (float64, error) {
+	var resp InflationResponse
+	if err := c.get("/cosmos/mint/v1beta1/inflation", &resp); err != nil {
+		return 0, fmt.Errorf("querying inflation: %w", err)
+	}
+	value, err := parseNonNegativeDecimal(resp.Inflation)
+	if err != nil {
+		return 0, fmt.Errorf("parsing inflation: %w", err)
+	}
+	return value, nil
 }
 
 // QueryLiveTally fetches the running tally for a proposal still in its voting

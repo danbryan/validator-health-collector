@@ -34,6 +34,8 @@ func main() {
 		collector.DefaultProposalHistoryWindow,
 		"Maximum age of closed proposals exported for dashboard history; live proposals are always included",
 	)
+	mintDriftWindow := flag.Int64("mint-drift-window-blocks", collector.DefaultMintDriftWindowBlocks,
+		"Blocks between the two headers compared against blocks_per_year; 0 disables the check")
 	flag.Parse()
 
 	cfg, err := collectorconfig.Load(*configPath)
@@ -82,6 +84,7 @@ func main() {
 
 	c := collector.New(resolver, em)
 	c.SetProposalHistoryWindow(*proposalHistory)
+	c.SetMintDriftWindowBlocks(*mintDriftWindow)
 	c.ConfigureRedelegation(
 		cfg.Redelegation.AlertThresholdPercent/100,
 		*redelegationInterval,
