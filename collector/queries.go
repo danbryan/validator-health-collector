@@ -345,6 +345,10 @@ func (w BlockWindow) AverageBlockSeconds() float64 {
 	return w.Seconds / float64(w.LatestHeight-w.OldHeight)
 }
 
+// oldHeaderRounds is how many rounds of endpoint rotation the older header of
+// a block window gets before the measurement is abandoned for the cycle.
+const oldHeaderRounds = 3
+
 // MeasureBlockWindow reads the latest header and the header sampleBlocks below
 // it and returns the heights and the time elapsed between them.
 func (c *RPCClient) MeasureBlockWindow(sampleBlocks int64) (BlockWindow, error) {
@@ -375,12 +379,25 @@ func (c *RPCClient) MeasureBlockWindow(sampleBlocks int64) (BlockWindow, error) 
 	if sampleBlocks <= 0 || hLatest <= sampleBlocks {
 		return BlockWindow{}, errors.New("invalid block-time sample range")
 	}
-	hOld, tOld, err := fetch(hLatest - sampleBlocks)
-	if err != nil {
-		return BlockWindow{}, err
-	}
-	if hOld != hLatest-sampleBlocks {
-		return BlockWindow{}, fmt.Errorf("asked for height %d, endpoint returned %d", hLatest-sampleBlocks, hOld)
+	// Public endpoints are often pools in which some nodes are pruned below
+	// the window, so the older header gets several rounds. Each round already
+	// rotates through maxAttempts endpoints, and a failed round leaves the
+	// rotator on a candidate that has not been tried yet.
+	want := hLatest - sampleBlocks
+	var hOld int64
+	var tOld time.Time
+	for round := 1; ; round++ {
+		hOld, tOld, err = fetch(want)
+		if err == nil && hOld != want {
+			err = fmt.Errorf("asked for height %d, endpoint returned %d", want, hOld)
+			c.rot.advance()
+		}
+		if err == nil {
+			break
+		}
+		if round == oldHeaderRounds {
+			return BlockWindow{}, fmt.Errorf("header %d blocks back unavailable after %d rounds: %w", sampleBlocks, round, err)
+		}
 	}
 	seconds := tLatest.Sub(tOld).Seconds()
 	if seconds <= 0 {

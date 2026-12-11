@@ -184,6 +184,10 @@ func getJSONOnce(client *http.Client, url string, dst any) error {
 		return &statusError{Status: resp.StatusCode, Body: body}
 	}
 
+	if err := rpcEnvelopeError(body); err != nil {
+		return err
+	}
+
 	if dst == nil {
 		return nil
 	}
@@ -201,4 +205,25 @@ func snippet(body []byte) string {
 		s = s[:limit] + "..."
 	}
 	return strings.ReplaceAll(s, "\n", " ")
+}
+
+// rpcEnvelopeError reports a JSON-RPC error carried in a 200 response.
+//
+// CometBFT answers a failed call with HTTP 500, but gateways in front of pooled
+// nodes pass the same envelope through with a 200. The usual case is a pruned
+// node asked for a block it no longer holds ("height N is not available, lowest
+// height is M"). Left alone, that reply decodes into an empty result and the
+// caller fails without ever trying another endpoint.
+func rpcEnvelopeError(body []byte) error {
+	var envelope struct {
+		JSONRPC string          `json:"jsonrpc"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(body, &envelope) != nil || envelope.JSONRPC == "" {
+		return nil
+	}
+	if len(envelope.Error) == 0 || string(envelope.Error) == "null" {
+		return nil
+	}
+	return fmt.Errorf("RPC error in a 200 response: %s", snippet(envelope.Error))
 }
