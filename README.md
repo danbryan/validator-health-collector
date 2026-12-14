@@ -63,7 +63,7 @@ The mint module mints per block and assumes `blocks_per_year` blocks in a year. 
 - `validator_health_mint_inflation_ratio` from `GET /cosmos/mint/v1beta1/inflation`
 - `validator_health_mint_drift_window_blocks` and `validator_health_mint_drift_last_success_timestamp_seconds`
 
-Observed divided by the parameter is how far real issuance sits from the configured inflation. If an endpoint no longer holds the older block, or answers with a different height, nothing is published for that cycle: the gauges keep their last values and `validator_health_collector_section_success{section="mint_drift"}` reads 0. `-mint-drift-window-blocks` changes the window; 0 turns the check off.
+Observed divided by the parameter is how far real issuance sits from the configured inflation. An endpoint that no longer holds the older block, answers with a different height, or returns a JSON-RPC error inside a 200 response is skipped, and the older header gets three rounds of endpoint rotation. If none of them has it, nothing is published for that cycle: the gauges keep their last values and `validator_health_collector_section_success{section="mint_drift"}` reads 0. `-mint-drift-window-blocks` changes the window; 0 turns the check off.
 
 ## Governance history
 

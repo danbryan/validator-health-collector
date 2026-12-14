@@ -174,3 +174,53 @@ func TestMintDriftDisabled(t *testing.T) {
 		t.Errorf("disabled check exported %d section series, want 0", n)
 	}
 }
+
+// A gateway in front of pooled nodes passes a pruned node's JSON-RPC error
+// through with a 200. The measurement must move to another endpoint instead of
+// reading the empty result as a block.
+func TestMintDriftRotatesPastPrunedNodeAnswering200(t *testing.T) {
+	t.Parallel()
+
+	pruned := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/block" && r.URL.Query().Get("height") != "" {
+			_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":-1,"error":{"code":-32603,"message":"Internal error","data":"height 34183887 is not available, lowest height is 34218794"}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":-1,"result":{"block":{"header":{"height":"34283887","time":"2026-12-11T18:00:00Z"}}}}`)
+	}))
+	defer pruned.Close()
+
+	chain := healthyMintChain()
+	chain.latest = 34283887
+	full := chain.server(t)
+	defer full.Close()
+
+	c := mintDriftCollector(full.URL)
+	c.rpcClient.SetEndpoints([]string{pruned.URL, pruned.URL + "/", full.URL})
+	c.collectMintDrift()
+
+	if got := testutil.ToFloat64(c.metrics.SectionSuccess.WithLabelValues(sectionMintDrift)); got != 1 {
+		t.Fatalf("section success = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(c.metrics.MintWindowBlocks); got != float64(DefaultMintDriftWindowBlocks) {
+		t.Fatalf("window blocks = %v, want %d", got, DefaultMintDriftWindowBlocks)
+	}
+}
+
+func TestRPCEnvelopeError(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]bool{
+		`{"jsonrpc":"2.0","id":-1,"error":{"code":-32603,"message":"Internal error"}}`: true,
+		`{"jsonrpc":"2.0","id":-1,"result":{}}`:                                        false,
+		`{"jsonrpc":"2.0","id":-1,"error":null,"result":{}}`:                           false,
+		`{"code":5,"message":"not found","details":[]}`:                                false,
+		`{"params":{"error":"a field that happens to be called error"}}`:               false,
+		`<html>502</html>`: false,
+	}
+	for body, want := range cases {
+		if got := rpcEnvelopeError([]byte(body)) != nil; got != want {
+			t.Errorf("rpcEnvelopeError(%s) = %v, want %v", body, got, want)
+		}
+	}
+}
